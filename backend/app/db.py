@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS policy (
   exclusive_mode TEXT NOT NULL,
   jam_fate TEXT NOT NULL,
   cancel_releases INTEGER NOT NULL,
-  requeue_front INTEGER NOT NULL
+  requeue_front INTEGER NOT NULL,
+  requeue_landing TEXT NOT NULL DEFAULT '队尾'
 );
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -53,7 +54,15 @@ def connect() -> sqlite3.Connection:
     con = sqlite3.connect(DB_PATH)
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
+    _migrate(con)
     return con
+
+
+def _migrate(con: sqlite3.Connection) -> None:
+    cols = {r["name"] for r in con.execute("PRAGMA table_info(policy)")}
+    if "requeue_landing" not in cols:
+        con.execute("ALTER TABLE policy ADD COLUMN requeue_landing TEXT NOT NULL DEFAULT '队尾'")
+    con.commit()
 
 
 @contextmanager

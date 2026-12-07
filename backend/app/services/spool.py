@@ -1,6 +1,30 @@
 from __future__ import annotations
 from app.db import db, rows, one, log
 
+LANDING_TAIL = "队尾"
+LANDING_FRONT = "队首"
+LANDINGS = (LANDING_TAIL, LANDING_FRONT)
+REQUEUEABLE = ("挂起", "已取消", "已作废")
+
+
+def _resolve_landing(con, landing: str | None) -> str:
+    if landing is None:
+        policy = one(con, "SELECT * FROM policy WHERE id=1")
+        landing = (policy or {}).get("requeue_landing") or LANDING_TAIL
+    if landing not in LANDINGS:
+        raise ValueError(f"回列落点尺只认{LANDING_TAIL}/{LANDING_FRONT}，收到{landing!r}")
+    return landing
+
+
+def _queue_snapshot(con):
+    """抄录当前假脱机列队形：排队作业按位次排好的作业号名册。"""
+    return [
+        r["id"]
+        for r in con.execute(
+            "SELECT id FROM jobs WHERE status='排队' ORDER BY queue_pos, id"
+        ).fetchall()
+    ]
+
 
 def list_heads():
     with db() as con:
@@ -33,17 +57,36 @@ def get_policy():
 
 def save_policy(body: dict):
     with db() as con:
+        current = one(con, "SELECT * FROM policy WHERE id = 1") or {}
+        # None/缺省都视为“本次不拨落点尺”，保持现值，避免保存其它策略时带翻档位
+        landing = body.get("requeue_landing") or current.get("requeue_landing", LANDING_TAIL)
+        if landing not in LANDINGS:
+            raise ValueError(f"回列落点尺只认{LANDING_TAIL}/{LANDING_FRONT}")
         con.execute(
-            """UPDATE policy SET exclusive_mode=?, jam_fate=?, cancel_releases=?, requeue_front=?
+            """UPDATE policy SET exclusive_mode=?, jam_fate=?, cancel_releases=?, requeue_front=?, requeue_landing=?
                WHERE id=1""",
             (
                 body.get("exclusive_mode", "独占开打"),
                 body.get("jam_fate", "卡纸挂起"),
                 1 if body.get("cancel_releases", True) else 0,
                 1 if body.get("requeue_front", False) else 0,
+                landing,
             ),
         )
         log(con, "策略", "假脱机策略已保存")
+        return one(con, "SELECT * FROM policy WHERE id = 1")
+
+
+def set_requeue_landing(landing: str):
+    """挂起区新开的回列落点尺口。与挑活口/撤出排队无关，两档不得串。"""
+    if landing not in LANDINGS:
+        raise ValueError(f"回列落点尺只认{LANDING_TAIL}/{LANDING_FRONT}")
+    with db() as con:
+        policy = one(con, "SELECT * FROM policy WHERE id = 1")
+        before = (policy or {}).get("requeue_landing") or LANDING_TAIL
+        if before != landing:
+            con.execute("UPDATE policy SET requeue_landing=? WHERE id = 1", (landing,))
+            log(con, "落点尺", f"回列落点尺口拨到{landing}（原{before}）")
         return one(con, "SELECT * FROM policy WHERE id = 1")
 
 
@@ -189,25 +232,63 @@ def cancel_job(job_id: int):
         return one(con, "SELECT * FROM jobs WHERE id=?", (job_id,))
 
 
-def requeue_job(job_id: int):
+def preview_requeue(job_id: int, landing: str | None = None):
+    """回列确认前的队形预演：只抄队形、不写库、不记事件。
+    回列确认未保存就退出，列序必须退回这里抄录的旧队形。"""
     with db() as con:
         job = one(con, "SELECT * FROM jobs WHERE id=?", (job_id,))
         if not job:
             raise ValueError("作业不存在")
-        if job["status"] not in ("挂起", "已取消", "已作废"):
-            raise ValueError("仅挂起/取消/作废可重排队")
-        policy = one(con, "SELECT * FROM policy WHERE id=1")
-        front = bool((policy or {}).get("requeue_front", 0))
-        if front:
-            con.execute("UPDATE jobs SET queue_pos = queue_pos + 1 WHERE status='排队'")
-            pos = 1
-        else:
-            mx = one(con, "SELECT COALESCE(MAX(queue_pos),0) AS m FROM jobs WHERE status='排队'")
-            pos = int(mx["m"]) + 1
+        if job["status"] not in REQUEUEABLE:
+            raise ValueError(f"作业状态为{job['status']}，不在挂起区，不能回列")
+        landing = _resolve_landing(con, landing)
+        before = _queue_snapshot(con)
+        planned = _plan_for(before, job_id, landing)
+        return {
+            "job_id": job_id,
+            "落点尺": landing,
+            "回列前队形": before,
+            "预演队形": planned,
+            "预演首位": planned[0] if planned else None,
+        }
+
+
+def _plan_for(before: list[int], job_id: int, landing: str) -> list[int]:
+    if landing == LANDING_FRONT:
+        return [job_id, *before]
+    return [*before, job_id]
+
+
+def requeue_job(job_id: int, landing: str | None = None):
+    with db() as con:
+        job = one(con, "SELECT * FROM jobs WHERE id=?", (job_id,))
+        if not job:
+            raise ValueError("作业不存在")
+        if job["status"] not in REQUEUEABLE:
+            raise ValueError(f"作业状态为{job['status']}，不在挂起区，不能回列")
+        landing = _resolve_landing(con, landing)
+        before = _queue_snapshot(con)
+        planned = _plan_for(before, job_id, landing)
+        # 先把作业放回排队，再按落点尺预演名册重排位次：回列后队形必唯一、连续
         con.execute(
             "UPDATE jobs SET status=?, queue_pos=?, note=? WHERE id=?",
-            ("排队", pos, "重排队入列", job_id),
+            ("排队", 0, f"回列入列·{landing}", job_id),
         )
+        for idx, jid in enumerate(planned, start=1):
+            con.execute("UPDATE jobs SET queue_pos=? WHERE id=? AND status='排队'", (idx, jid))
+        pos = planned.index(job_id) + 1
+        # 位次裁决守卫：实际队形必须与落点尺账一致，声称队尾/队首都不能串
+        after = _queue_snapshot(con)
+        if after != planned:
+            raise ValueError("回列落点账错：实际队形与落点尺预演不符")
+        positions = [
+            r["queue_pos"]
+            for r in con.execute(
+                "SELECT queue_pos FROM jobs WHERE status='排队' ORDER BY queue_pos"
+            ).fetchall()
+        ]
+        if sorted(set(positions)) != list(range(1, len(positions) + 1)):
+            raise ValueError("回列位次裁决出错：排队位次不唯一或不连续")
         lock = one(con, "SELECT * FROM locks WHERE head_id=? AND job_id=?", (job["head_id"], job_id))
         if lock and lock["held"]:
             con.execute(
@@ -215,8 +296,19 @@ def requeue_job(job_id: int):
                 (job["head_id"],),
             )
             con.execute("UPDATE heads SET state=? WHERE id=?", ("空闲", job["head_id"]))
-        log(con, "重排", f"作业#{job_id} 重回假脱机 · 位次={pos} · 插队={1 if front else 0}")
-        return one(con, "SELECT * FROM jobs WHERE id=?", (job_id,))
+        log(
+            con,
+            "回列",
+            f"作业#{job_id} 回列入列 · 落点尺={landing} · 位次={pos} · "
+            f"队形首位=#{after[0] if after else '空'}",
+        )
+        return {
+            "job": one(con, "SELECT * FROM jobs WHERE id=?", (job_id,)),
+            "落点尺": landing,
+            "回列前队形": before,
+            "回列后队形": after,
+            "队形首位": after[0] if after else None,
+        }
 
 
 def verify_seam():
@@ -243,6 +335,23 @@ def verify_seam():
         printing = [j for j in jobs if j["status"] == "开打中"]
         if printing and paper and not paper["sheet_in_path"] and not paper["jammed"]:
             issues.append("有开打中作业，纸道却无在途张")
+        queued = [j for j in jobs if j["status"] == "排队"]
+        positions = [j["queue_pos"] for j in queued]
+        if len(set(positions)) != len(positions):
+            issues.append("假脱机列排队位次有撞号，回列位次裁决撕裂")
+        listed = [
+            r["id"]
+            for r in con.execute(
+                "SELECT id FROM jobs WHERE status='排队' ORDER BY queue_pos, id"
+            ).fetchall()
+        ]
+        ordered = [j["id"] for j in sorted(queued, key=lambda x: (x["queue_pos"], x["id"]))]
+        if ordered != listed:
+            issues.append("假脱机列队形读取与位次排序不一致")
+        policy = one(con, "SELECT * FROM policy WHERE id = 1")
+        landing = (policy or {}).get("requeue_landing")
+        if landing not in LANDINGS:
+            issues.append(f"回列落点尺口值非法：{landing!r}，队尾队首两档串了")
         return {
             "一致": len(issues) == 0,
             "问题": issues,
@@ -255,3 +364,15 @@ def verify_seam():
 def list_events(limit: int = 80):
     with db() as con:
         return rows(con, "SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,))
+
+
+def queue_formation():
+    """假脱机列队形旁读：队形名册、首位作业（开打手下一笔）、当前落点尺同窗返回。"""
+    with db() as con:
+        ids = _queue_snapshot(con)
+        policy = one(con, "SELECT * FROM policy WHERE id = 1")
+        return {
+            "队形": ids,
+            "首位作业": ids[0] if ids else None,
+            "落点尺": (policy or {}).get("requeue_landing", LANDING_TAIL),
+        }

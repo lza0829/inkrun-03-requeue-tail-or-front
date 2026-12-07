@@ -28,7 +28,16 @@ export const api = {
   start: (id) => req(`/作业/${id}/开打`, { method: "POST" }),
   finish: (id) => req(`/作业/${id}/收口`, { method: "POST" }),
   cancel: (id) => req(`/作业/${id}/取消`, { method: "POST" }),
-  requeue: (id) => req(`/作业/${id}/重排队`, { method: "POST" }),
+  requeue: (id, landing) =>
+    req(`/作业/${id}/回列`, { method: "POST", body: JSON.stringify({ landing: landing ?? null }) }),
+  previewRequeue: (id, landing) =>
+    req(`/作业/${id}/回列预演`, {
+      method: "POST",
+      body: JSON.stringify({ landing: landing ?? null }),
+    }),
+  setLanding: (landing) =>
+    req("/回列落点尺", { method: "PUT", body: JSON.stringify({ landing }) }),
+  formation: () => req("/队形"),
   jam: (body) => req("/纸道/卡纸", { method: "POST", body: JSON.stringify(body) }),
   verify: () => req("/合缝"),
   events: () => req("/事记"),

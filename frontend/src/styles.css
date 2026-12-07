@@ -95,6 +95,14 @@ main h2 {
   padding: 0.9rem 1rem;
   margin-bottom: 0.9rem;
 }
+.panel-inner {
+  border: 1px dashed var(--line);
+  padding: 0.55rem 0.7rem;
+  margin-bottom: 0.7rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.muted { color: var(--muted); font-size: 0.85rem; }
 .row { display: flex; flex-wrap: wrap; gap: 0.55rem; align-items: end; margin-bottom: 0.7rem; }
 label { display: grid; gap: 0.25rem; font-size: 0.82rem; color: var(--muted); }
 input, select {

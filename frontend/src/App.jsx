@@ -19,7 +19,7 @@ const NAV = [
   ["/start", "开打手"],
   ["/jam", "卡纸灯"],
   ["/cancel", "取消栏"],
-  ["/requeue", "重排队"],
+  ["/requeue", "挂起区"],
   ["/paper", "纸道旁读"],
   ["/final", "作业终态"],
   ["/head-state", "机头态"],

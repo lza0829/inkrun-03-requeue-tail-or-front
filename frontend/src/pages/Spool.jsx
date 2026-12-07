@@ -4,6 +4,7 @@ import { api } from "../api";
 export default function Spool() {
   const [heads, setHeads] = useState([]);
   const [jobs, setJobs] = useState([]);
+  const [formation, setFormation] = useState(null);
   const [title, setTitle] = useState("班组日报");
   const [headId, setHeadId] = useState("head-a");
   const [pages, setPages] = useState(3);
@@ -11,9 +12,10 @@ export default function Spool() {
   const [err, setErr] = useState("");
 
   async function refresh() {
-    const [h, j] = await Promise.all([api.heads(), api.jobs()]);
+    const [h, j, f] = await Promise.all([api.heads(), api.jobs(), api.formation()]);
     setHeads(h);
     setJobs(j);
+    setFormation(f);
   }
 
   useEffect(() => {
@@ -59,6 +61,15 @@ export default function Spool() {
           </label>
           <button type="submit">入队</button>
         </form>
+        <div className="panel-inner" data-testid="队形旁读">
+          队形：
+          {formation?.["队形"]?.length
+            ? formation["队形"].map((x) => `#${x}`).join(" → ")
+            : "（空列）"}
+          {" · "}下一笔：
+          {formation?.["首位作业"] == null ? "无" : `#${formation["首位作业"]}`}
+          {" · "}落点尺：{formation?.["落点尺"]}
+        </div>
         <table>
           <thead>
             <tr>
@@ -68,6 +79,7 @@ export default function Spool() {
               <th>页</th>
               <th>位次</th>
               <th>状态</th>
+              <th>下一笔</th>
               <th>备注</th>
             </tr>
           </thead>
@@ -80,6 +92,11 @@ export default function Spool() {
                 <td>{j.pages}</td>
                 <td>{j.queue_pos}</td>
                 <td>{j.status}</td>
+                <td>
+                  {j.status === "排队" && formation?.["首位作业"] === j.id && (
+                    <span className="tag ok">开打手下一笔</span>
+                  )}
+                </td>
                 <td>{j.note}</td>
               </tr>
             ))}

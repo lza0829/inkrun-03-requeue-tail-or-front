@@ -10,7 +10,7 @@ export default function Events() {
   return (
     <>
       <h2>事记卷</h2>
-      <p className="lead">入队、开打、卡纸、取消、重排队都记一笔，方便回放。</p>
+      <p className="lead">入队、开打、卡纸、取消、回列、落点尺拨档都记一笔，方便回放。</p>
       <div className="panel">
         <table>
           <thead>

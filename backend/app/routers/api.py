@@ -17,11 +17,20 @@ class PolicyBody(BaseModel):
     jam_fate: str = "卡纸挂起"
     cancel_releases: bool = True
     requeue_front: bool = False
+    requeue_landing: str | None = None
 
 
 class JamBody(BaseModel):
     jammed: bool
     note: str = ""
+
+
+class LandingBody(BaseModel):
+    landing: str
+
+
+class RequeueBody(BaseModel):
+    landing: str | None = None
 
 
 @router.get("/机头")
@@ -86,12 +95,35 @@ def api_cancel(job_id: int):
         raise HTTPException(400, str(e)) from e
 
 
-@router.post("/作业/{job_id}/重排队")
-def api_requeue(job_id: int):
+@router.put("/回列落点尺")
+def api_set_landing(body: LandingBody):
     try:
-        return spool.requeue_job(job_id)
+        return spool.set_requeue_landing(body.landing)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
+
+
+@router.post("/作业/{job_id}/回列预演")
+def api_preview_requeue(job_id: int, body: RequeueBody | None = None):
+    try:
+        landing = body.landing if body else None
+        return spool.preview_requeue(job_id, landing)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@router.post("/作业/{job_id}/回列")
+def api_requeue(job_id: int, body: RequeueBody | None = None):
+    try:
+        landing = body.landing if body else None
+        return spool.requeue_job(job_id, landing)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@router.get("/队形")
+def api_formation():
+    return spool.queue_formation()
 
 
 @router.post("/纸道/卡纸")

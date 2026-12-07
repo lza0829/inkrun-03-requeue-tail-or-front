@@ -26,7 +26,8 @@ def seed_if_empty() -> None:
             "INSERT INTO paper_path(id, jammed, sheet_in_path, note) VALUES (1, 0, 0, '纸道清空')",
         )
         con.execute(
-            "INSERT INTO policy(id, exclusive_mode, jam_fate, cancel_releases, requeue_front) VALUES (1,?,?,?,?)",
-            ("独占开打", "卡纸挂起", 1, 0),
+            "INSERT INTO policy(id, exclusive_mode, jam_fate, cancel_releases, requeue_front, requeue_landing) "
+            "VALUES (1,?,?,?,?,?)",
+            ("独占开打", "卡纸挂起", 1, 0, "队尾"),
         )
         log(con, "种子", "机头甲乙与假脱机策略已落库")
